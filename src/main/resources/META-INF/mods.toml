@@ -1,0 +1,9 @@
+modLoader="javafml"
+loaderVersion="[36,)"
+license="All Rights Reserved"
+
+[[mods]]
+modId="pixelbank"
+version="0.1.0"
+displayName="PixelBank"
+description="Banking and economy mod"
