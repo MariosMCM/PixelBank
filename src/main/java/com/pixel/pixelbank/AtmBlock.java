@@ -1,6 +1,5 @@
 package com.pixel.pixelbank;
 
-import com.pixel.pixelbank.net.Network;
 import net.minecraft.block.Block;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.HorizontalBlock;
@@ -35,7 +34,7 @@ public class AtmBlock extends HorizontalBlock {
     public ActionResultType use(BlockState state, World world, BlockPos pos, PlayerEntity player,
                                 Hand hand, BlockRayTraceResult hit) {
         if (player instanceof ServerPlayerEntity) {
-            Network.sendState((ServerPlayerEntity) player, pos, "");
+            BankService.openAtm((ServerPlayerEntity) player, pos);
         }
         return ActionResultType.sidedSuccess(world.isClientSide);
     }

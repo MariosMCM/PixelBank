@@ -29,6 +29,10 @@ public class BankData extends WorldSavedData {
             CompoundNBT t = list.getCompound(i);
             Ledger.Account a = ledger.open(t.getUUID("id"), t.getString("name"));
             a.balance = t.getLong("balance");
+            if (t.contains("iban")) a.iban = t.getString("iban");
+            a.pinHash = t.getString("pin");
+            a.cardSerial = t.getString("card");
+            a.failedPins = t.getInt("failed");
             ListNBT history = t.getList("history", 8);
             for (int j = 0; j < history.size(); j++) a.history.add(history.getString(j));
         }
@@ -42,6 +46,10 @@ public class BankData extends WorldSavedData {
             t.putUUID("id", e.getKey());
             t.putString("name", e.getValue().name);
             t.putLong("balance", e.getValue().balance);
+            t.putString("iban", e.getValue().iban);
+            t.putString("pin", e.getValue().pinHash);
+            t.putString("card", e.getValue().cardSerial);
+            t.putInt("failed", e.getValue().failedPins);
             ListNBT history = new ListNBT();
             for (String line : e.getValue().history) history.add(StringNBT.valueOf(line));
             t.put("history", history);

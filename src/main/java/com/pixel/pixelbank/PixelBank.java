@@ -37,6 +37,9 @@ public class PixelBank {
     public static final RegistryObject<Item> ATM_ITEM = ITEMS.register("atm",
             () -> new BlockItem(ATM.get(), new Item.Properties().tab(TAB)));
 
+    public static final RegistryObject<Item> DEBIT_CARD = ITEMS.register("debit_card",
+            () -> new DebitCardItem(new Item.Properties().stacksTo(1).tab(TAB)));
+
     /** Value in pence to cash item. */
     public static final Map<Long, RegistryObject<Item>> CASH = new LinkedHashMap<>();
 
