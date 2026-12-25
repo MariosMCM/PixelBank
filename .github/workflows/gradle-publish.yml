@@ -117,11 +117,13 @@ jobs:
                 /^\s*archivesBaseName\s*=\s*['"]([^'"]+)['"]/m
               );
 
-              const baseName = sanitize(
-                archiveMatch ? archiveMatch[1] : "pixelbank"
-              );
+              if (!archiveMatch) {
+                throw new Error(
+                  `archivesBaseName is missing in branch "${branch.name}"`
+                );
+              }
 
-              const branchName = sanitize(branch.name);
+              const baseName = sanitize(archiveMatch[1]);
 
               const javaToolchain = buildGradle.match(
                 /JavaLanguageVersion\.of\(\s*(\d+)\s*\)/
@@ -152,11 +154,14 @@ jobs:
                 );
               }
 
-              const jarName =
-                `${baseName}-${branchName}-${releaseVersion}.jar`;
+              // Use the Gradle archive name, not the branch name.
+              const jarName = `${baseName}-${releaseVersion}.jar`;
 
               if (filenames.has(jarName)) {
-                throw new Error(`Duplicate filename: ${jarName}`);
+                throw new Error(
+                  `Duplicate release filename: ${jarName}. ` +
+                  `Check archivesBaseName in branch "${branch.name}".`
+                );
               }
 
               filenames.add(jarName);
@@ -170,7 +175,7 @@ jobs:
               });
 
               core.info(
-                `Matched ${branch.name} | Java ${javaVersion} | ${branch.commit.sha}`
+                `Matched ${branch.name} | Java ${javaVersion} | ${jarName}`
               );
             }
 
