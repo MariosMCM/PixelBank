@@ -1,0 +1,19 @@
+{
+ "variants": {
+  "facing=south": {
+   "model": "pixelbank:block/pos"
+  },
+  "facing=west": {
+   "model": "pixelbank:block/pos",
+   "y": 90
+  },
+  "facing=north": {
+   "model": "pixelbank:block/pos",
+   "y": 180
+  },
+  "facing=east": {
+   "model": "pixelbank:block/pos",
+   "y": 270
+  }
+ }
+}

@@ -4,7 +4,7 @@ license="All Rights Reserved"
 
 [[mods]]
 modId="pixelbank"
-version="0.2.0"
+version="0.3.0"
 displayName="PixelBank"
 logoFile="PixelBank-logo.png"
 description="Banking and economy mod"

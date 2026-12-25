@@ -1,10 +1,12 @@
 {
- "itemGroup.pixelbank": "PixelBank",
- "block.pixelbank.atm": "ATM",
- "item.pixelbank.cash_1": "£1 note",
- "item.pixelbank.cash_5": "£5 note",
- "item.pixelbank.cash_10": "£10 note",
- "item.pixelbank.cash_20": "£20 note",
- "item.pixelbank.cash_50": "£50 note",
- "item.pixelbank.debit_card": "Debit Card"
+  "itemGroup.pixelbank": "PixelBank",
+  "block.pixelbank.atm": "ATM",
+  "item.pixelbank.cash_1": "£1 note",
+  "item.pixelbank.cash_5": "£5 note",
+  "item.pixelbank.cash_10": "£10 note",
+  "item.pixelbank.cash_20": "£20 note",
+  "item.pixelbank.cash_50": "£50 note",
+  "item.pixelbank.debit_card": "Debit Card",
+  "block.pixelbank.pos": "POS Terminal",
+  "block.pixelbank.banker_terminal": "Banker Terminal"
 }

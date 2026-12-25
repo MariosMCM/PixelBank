@@ -1,10 +1,12 @@
 {
- "itemGroup.pixelbank": "PixelBank",
- "block.pixelbank.atm": "ATM",
- "item.pixelbank.cash_1": "Χαρτονόμισμα £1",
- "item.pixelbank.cash_5": "Χαρτονόμισμα £5",
- "item.pixelbank.cash_10": "Χαρτονόμισμα £10",
- "item.pixelbank.cash_20": "Χαρτονόμισμα £20",
- "item.pixelbank.cash_50": "Χαρτονόμισμα £50",
- "item.pixelbank.debit_card": "Χρεωστική κάρτα"
+  "itemGroup.pixelbank": "PixelBank",
+  "block.pixelbank.atm": "ATM",
+  "item.pixelbank.cash_1": "Χαρτονόμισμα £1",
+  "item.pixelbank.cash_5": "Χαρτονόμισμα £5",
+  "item.pixelbank.cash_10": "Χαρτονόμισμα £10",
+  "item.pixelbank.cash_20": "Χαρτονόμισμα £20",
+  "item.pixelbank.cash_50": "Χαρτονόμισμα £50",
+  "item.pixelbank.debit_card": "Χρεωστική κάρτα",
+  "block.pixelbank.pos": "Τερματικό POS",
+  "block.pixelbank.banker_terminal": "Banker Terminal"
 }

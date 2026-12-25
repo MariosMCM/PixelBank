@@ -35,7 +35,7 @@ public class DebitCardItem extends Item {
     @Override
     public void appendHoverText(ItemStack stack, World world, List<ITextComponent> lines, ITooltipFlag flag) {
         if (!isBound(stack)) {
-            lines.add(new StringTextComponent("Get a card from an ATM").withStyle(TextFormatting.GRAY));
+            lines.add(new StringTextComponent("Get a card from a banker").withStyle(TextFormatting.GRAY));
             return;
         }
         lines.add(new StringTextComponent(stack.getTag().getString("holder")).withStyle(TextFormatting.WHITE));

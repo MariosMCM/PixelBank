@@ -19,6 +19,8 @@ public class Ledger {
         public String pinHash = "";
         public String cardSerial = "";
         public int failedPins;
+        public boolean cardEverIssued;
+        public long loanDue, loanOriginal;
         public final LinkedList<String> history = new LinkedList<>();
 
         public void log(String line) {
@@ -82,13 +84,17 @@ public class Ledger {
     }
 
     /** Replaces any older card and returns the new serial. */
-    public String issueCard(UUID id, String pin) {
+    public String issueCard(UUID id, String pin, long fee, String banker) {
         Account a = accounts.get(id);
-        if (a == null || !validPin(pin)) return null;
+        if (a == null || !validPin(pin) || fee < 0) return null;
+        boolean replacement = a.cardEverIssued || !a.cardSerial.isEmpty();
+        if (replacement && a.balance < fee) return null;
+        if (replacement) { a.balance -= fee; a.log("-" + format(fee) + "  Card replacement"); }
+        a.cardEverIssued = true;
         a.pinHash = hash(id, pin);
         a.failedPins = 0;
         a.cardSerial = UUID.randomUUID().toString();
-        a.log("*  New card issued");
+        a.log("*  Card issued by " + banker);
         return a.cardSerial;
     }
 
@@ -149,6 +155,26 @@ public class Ledger {
         b.balance += amount;
         a.log("-" + format(amount) + "  To " + b.name);
         b.log("+" + format(amount) + "  From " + a.name);
+        return true;
+    }
+
+    // One active loan per account; fixed 5% fee, amounts in pence.
+    public boolean borrow(UUID id, long amount) {
+        Account a = accounts.get(id);
+        if (a == null || a.loanDue != 0 || amount < 50000 || amount > 500000
+                || amount > MAX_BALANCE - a.balance) return false;
+        a.loanOriginal = a.loanDue = amount + (amount * 5 + 99) / 100;
+        a.balance += amount;
+        a.log("+" + format(amount) + "  Personal loan");
+        return true;
+    }
+
+    public boolean repay(UUID id, long amount) {
+        Account a = accounts.get(id);
+        if (a == null || amount <= 0 || amount > a.loanDue || amount > a.balance) return false;
+        a.balance -= amount;
+        a.loanDue -= amount;
+        a.log("-" + format(amount) + "  Loan repayment");
         return true;
     }
 

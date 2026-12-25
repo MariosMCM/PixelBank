@@ -11,28 +11,40 @@ import net.minecraftforge.fml.RegistryObject;
 import java.util.*;
 
 /** Server side of the ATM. The client is never trusted with who is logged in. */
+@net.minecraftforge.fml.common.Mod.EventBusSubscriber(modid = PixelBank.MODID)
 public class BankService {
+    @net.minecraftforge.eventbus.api.SubscribeEvent
+    public static void logout(net.minecraftforge.event.entity.player.PlayerEvent.PlayerLoggedOutEvent event) {
+        SESSIONS.remove(event.getPlayer().getUUID());
+    }
+    @net.minecraftforge.eventbus.api.SubscribeEvent
+    public static void tick(net.minecraftforge.event.TickEvent.ServerTickEvent event) {
+        if (event.phase == net.minecraftforge.event.TickEvent.Phase.END)
+            SESSIONS.entrySet().removeIf(e -> {
+                Session s = e.getValue();
+                if (System.nanoTime() - s.touched < TIMEOUT) return false;
+                s.account = null; s.authed = false; s.token = "";
+                send(s.player, s, "Session expired. Reopen ATM", false); return true;
+            });
+    }
     private static class Session {
         BlockPos pos;
         UUID account;      // null when no card is inserted
         String serial = "";
         boolean authed;
+        String token = UUID.randomUUID().toString();
+        long touched = System.nanoTime();
+        ServerPlayerEntity player;
+        net.minecraft.world.World world;
     }
 
     private static final Map<UUID, Session> SESSIONS = new HashMap<>();
+    private static final long TIMEOUT = java.util.concurrent.TimeUnit.MINUTES.toNanos(2);
     private static final long MAX_WITHDRAWAL = 100_000;
 
-    private static Ledger.Account own(ServerPlayerEntity player) {
-        BankData data = BankData.get(player.server);
-        Ledger.Account a = data.ledger.open(player.getUUID(), player.getGameProfile().getName());
-        data.setDirty();
-        return a;
-    }
-
     public static void openAtm(ServerPlayerEntity player, BlockPos pos) {
-        own(player);
         Session s = new Session();
-        s.pos = pos;
+        s.pos = pos; s.player = player; s.world = player.level;
         ItemStack card = player.getMainHandItem();
         if (!DebitCardItem.isBound(card)) card = player.getOffhandItem();
         String message = "";
@@ -54,7 +66,14 @@ public class BankService {
 
     public static void handle(ServerPlayerEntity player, Network.Action m) {
         Session s = SESSIONS.get(player.getUUID());
-        if (s == null || !s.pos.equals(m.pos)) return;
+        if (s == null || !s.pos.equals(m.pos) || s.player != player || s.world != player.level) return;
+        if (System.nanoTime() - s.touched >= TIMEOUT) {
+            SESSIONS.remove(player.getUUID());
+            s.account = null; s.authed = false; s.token = "";
+            send(player, s, "Session expired. Reopen ATM", false); return;
+        }
+        if (!s.token.equals(m.token)) return;
+        s.token = UUID.randomUUID().toString(); s.touched = System.nanoTime();
         if (m.type == Network.LOGOUT) {
             SESSIONS.remove(player.getUUID());
             return;
@@ -64,17 +83,7 @@ public class BankService {
         String message = "";
 
         if (m.type == Network.ISSUE) {
-            // Always for the player's own account, never the inserted card's.
-            Ledger.Account a = own(player);
-            String serial = ledger.issueCard(player.getUUID(), m.text);
-            if (serial == null) message = "PIN must be 4 digits";
-            else {
-                give(player, DebitCardItem.create(player.getUUID(), serial, a.name, a.iban));
-                s.account = player.getUUID();
-                s.serial = serial;
-                s.authed = false;
-                message = "Card ready. Enter your PIN";
-            }
+            message = "Visit a banker for a debit card";
         } else {
             Ledger.Account a = s.account == null ? null : ledger.accounts.get(s.account);
             if (a == null || !a.cardSerial.equals(s.serial) || !hasCard(player, s.serial)) {
@@ -93,10 +102,15 @@ public class BankService {
                         message = "Wrong PIN. " + (Ledger.MAX_PIN_ATTEMPTS - a.failedPins) + " tries left";
                     }
                 }
-            } else if (!s.authed) {
-                return;
+            } else if (!s.authed || a.blocked()) {
+                s.authed = false; send(player, s, "Authentication required", false); return;
+            } else if (m.type == Network.BORROW || m.type == Network.REPAY) {
+                if (!player.getUUID().equals(s.account)) message = "Use your own card for loans";
+                else if (m.type == Network.BORROW) message = ledger.borrow(s.account, m.amount)
+                        ? "Loan approved" : "Loan unavailable (500-5000, one active loan)";
+                else message = ledger.repay(s.account, m.amount) ? "Repayment successful" : "Invalid repayment or insufficient funds";
             } else if (m.type == Network.DEPOSIT) {
-                message = depositAll(player, ledger, s.account);
+                message = depositExact(player, ledger, s.account, m.amount);
             } else if (m.type == Network.WITHDRAW) {
                 message = withdraw(player, ledger, s.account, m.amount);
             } else if (m.type == Network.TRANSFER) {
@@ -119,10 +133,10 @@ public class BankService {
         Ledger.Account a = s.account == null ? mine : ledger.accounts.get(s.account);
         int stage = s.account == null ? Network.NO_CARD : s.authed ? Network.MENU : Network.ENTER_PIN;
         // Balance and history only leave the server after a correct PIN.
-        Network.send(player, new Network.State(s.pos, stage, a.name, a.iban,
+        Network.send(player, new Network.State(s.pos, stage, a == null ? "" : a.name, a == null ? "" : a.iban,
                 s.authed ? a.balance : 0,
                 s.authed ? new ArrayList<>(a.history) : new ArrayList<>(),
-                message, open));
+                message, open, s.authed ? a.loanDue : 0, s.authed ? a.loanOriginal : 0, s.token));
     }
 
     private static boolean hasCard(ServerPlayerEntity player, String serial) {
@@ -139,22 +153,22 @@ public class BankService {
         player.inventoryMenu.broadcastChanges();
     }
 
-    private static String depositAll(ServerPlayerEntity player, Ledger ledger, UUID account) {
-        long total = 0;
-        for (ItemStack stack : player.inventory.items) {
-            for (Map.Entry<Long, RegistryObject<Item>> cash : PixelBank.CASH.entrySet()) {
-                if (!stack.isEmpty() && stack.getItem() == cash.getValue().get()) {
-                    long value = cash.getKey() * stack.getCount();
-                    if (ledger.deposit(account, value)) {
-                        total += value;
-                        stack.setCount(0);
-                    }
-                }
+    private static String depositExact(ServerPlayerEntity player, Ledger ledger, UUID account, long amount) {
+        if (amount <= 0 || amount % 100 != 0 || amount > MAX_WITHDRAWAL) return "Whole pounds, up to 1000";
+        int[] counts = new int[5];
+        long[] notes = {5000, 2000, 1000, 500, 100};
+        for (ItemStack stack : player.inventory.items) for (int i=0;i<notes.length;i++)
+            if (!stack.isEmpty() && stack.getItem() == PixelBank.CASH.get(notes[i]).get()) counts[i] += stack.getCount();
+        int[] plan = com.pixel.pixelbank.core.CashPlan.exact((int)(amount/100), counts);
+        if (plan == null) return "Not enough exact cash in inventory";
+        if (!ledger.deposit(account, amount)) return "Deposit exceeds balance limit";
+        for (ItemStack stack : player.inventory.items) for (int i=0;i<notes.length;i++) {
+            if (!stack.isEmpty() && stack.getItem() == PixelBank.CASH.get(notes[i]).get()) {
+                int take = Math.min(plan[i], stack.getCount()); stack.shrink(take); plan[i] -= take;
             }
         }
-        player.inventory.setChanged();
-        player.inventoryMenu.broadcastChanges();
-        return total > 0 ? "Deposited " + Ledger.format(total) : "No cash in inventory";
+        player.inventory.setChanged(); player.inventoryMenu.broadcastChanges();
+        return "Deposited " + Ledger.format(amount);
     }
 
     private static String withdraw(ServerPlayerEntity player, Ledger ledger, UUID account, long amount) {
