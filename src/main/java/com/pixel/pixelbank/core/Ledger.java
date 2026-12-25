@@ -1,29 +1,128 @@
 package com.pixel.pixelbank.core;
 
+import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.*;
 
 /** Banking rules in plain Java. All amounts are in pence. */
 public class Ledger {
     public static final int HISTORY_LIMIT = 50;
+    public static final int MAX_PIN_ATTEMPTS = 3;
     public static final long MAX_BALANCE = 1_000_000_000_000L;
 
     public static class Account {
         public String name;
         public long balance;
+        public String iban = "";
+        public String pinHash = "";
+        public String cardSerial = "";
+        public int failedPins;
         public final LinkedList<String> history = new LinkedList<>();
 
         public void log(String line) {
             history.addFirst(line);
             while (history.size() > HISTORY_LIMIT) history.removeLast();
         }
+
+        public boolean blocked() {
+            return failedPins >= MAX_PIN_ATTEMPTS;
+        }
     }
 
     public final Map<UUID, Account> accounts = new HashMap<>();
+    private final Random random = new Random();
 
     public Account open(UUID id, String name) {
         Account a = accounts.computeIfAbsent(id, k -> new Account());
         a.name = name;
+        if (a.iban.isEmpty()) {
+            String iban;
+            do {
+                iban = makeIban(random.nextInt(100_000_000));
+            } while (findByIban(iban) != null);
+            a.iban = iban;
+        }
         return a;
+    }
+
+    /** Fictional "PX" country code with real mod-97 check digits. */
+    public static String makeIban(int number) {
+        String bban = "PXBK" + String.format(Locale.ROOT, "%08d", number);
+        int check = 98 - mod97(bban + "PX00");
+        return "PX" + String.format(Locale.ROOT, "%02d", check) + bban;
+    }
+
+    private static int mod97(String s) {
+        StringBuilder digits = new StringBuilder();
+        for (char c : s.toCharArray()) digits.append(Character.getNumericValue(c));
+        return new BigInteger(digits.toString()).mod(BigInteger.valueOf(97)).intValue();
+    }
+
+    public static String cleanIban(String s) {
+        return s.replaceAll("\\s", "").toUpperCase(Locale.ROOT);
+    }
+
+    public static boolean validIban(String s) {
+        String i = cleanIban(s);
+        return i.matches("PX\\d{2}PXBK\\d{8}") && mod97(i.substring(4) + i.substring(0, 4)) == 1;
+    }
+
+    public static String spaced(String iban) {
+        return iban.replaceAll("(.{4})(?!$)", "$1 ");
+    }
+
+    public UUID findByIban(String iban) {
+        String clean = cleanIban(iban);
+        for (Map.Entry<UUID, Account> e : accounts.entrySet()) {
+            if (e.getValue().iban.equals(clean)) return e.getKey();
+        }
+        return null;
+    }
+
+    /** Replaces any older card and returns the new serial. */
+    public String issueCard(UUID id, String pin) {
+        Account a = accounts.get(id);
+        if (a == null || !validPin(pin)) return null;
+        a.pinHash = hash(id, pin);
+        a.failedPins = 0;
+        a.cardSerial = UUID.randomUUID().toString();
+        a.log("*  New card issued");
+        return a.cardSerial;
+    }
+
+    public boolean checkPin(UUID id, String pin) {
+        Account a = accounts.get(id);
+        if (a == null || a.blocked() || a.pinHash.isEmpty()) return false;
+        if (a.pinHash.equals(hash(id, pin))) {
+            a.failedPins = 0;
+            return true;
+        }
+        a.failedPins++;
+        return false;
+    }
+
+    public boolean changePin(UUID id, String pin) {
+        Account a = accounts.get(id);
+        if (a == null || !validPin(pin)) return false;
+        a.pinHash = hash(id, pin);
+        a.log("*  PIN changed");
+        return true;
+    }
+
+    public static boolean validPin(String pin) {
+        return pin.matches("\\d{4}");
+    }
+
+    private static String hash(UUID id, String pin) {
+        try {
+            byte[] out = MessageDigest.getInstance("SHA-256")
+                    .digest((id + ":" + pin).getBytes(StandardCharsets.UTF_8));
+            return Base64.getEncoder().encodeToString(out);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     public boolean deposit(UUID id, long amount) {

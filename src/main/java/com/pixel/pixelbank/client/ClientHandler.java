@@ -8,7 +8,7 @@ public class ClientHandler {
         Minecraft mc = Minecraft.getInstance();
         if (mc.screen instanceof AtmScreen) {
             ((AtmScreen) mc.screen).update(state);
-        } else if (mc.screen == null && state.message.isEmpty()) {
+        } else if (state.open) {
             mc.setScreen(new AtmScreen(state));
         }
     }
