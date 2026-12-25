@@ -3,7 +3,6 @@ package com.pixel.pixelbank.net;
 import com.pixel.pixelbank.BankService;
 import com.pixel.pixelbank.PixelBank;
 import com.pixel.pixelbank.client.ClientHandler;
-import com.pixel.pixelbank.core.Ledger;
 import net.minecraft.entity.player.ServerPlayerEntity;
 import net.minecraft.network.PacketBuffer;
 import net.minecraft.util.ResourceLocation;
@@ -22,34 +21,35 @@ import java.util.Optional;
 import java.util.function.Supplier;
 
 public class Network {
-    private static final String VERSION = "1";
+    private static final String VERSION = "2";
     public static final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(
             new ResourceLocation(PixelBank.MODID, "main"), () -> VERSION, VERSION::equals, VERSION::equals);
 
-    public static final int DEPOSIT = 0, WITHDRAW = 1, TRANSFER = 2;
+    public static final int PIN = 0, ISSUE = 1, DEPOSIT = 2, WITHDRAW = 3, TRANSFER = 4, CHANGE_PIN = 5, LOGOUT = 6;
+    public static final int NO_CARD = 0, ENTER_PIN = 1, MENU = 2;
 
     public static class Action {
         public final BlockPos pos;
         public final int type;
         public final long amount;
-        public final String target;
+        public final String text;
 
-        public Action(BlockPos pos, int type, long amount, String target) {
+        public Action(BlockPos pos, int type, long amount, String text) {
             this.pos = pos;
             this.type = type;
             this.amount = amount;
-            this.target = target;
+            this.text = text;
         }
 
         static void encode(Action m, PacketBuffer b) {
             b.writeBlockPos(m.pos);
             b.writeByte(m.type);
             b.writeLong(m.amount);
-            b.writeUtf(m.target, 16);
+            b.writeUtf(m.text, 32);
         }
 
         static Action decode(PacketBuffer b) {
-            return new Action(b.readBlockPos(), b.readByte(), b.readLong(), b.readUtf(16));
+            return new Action(b.readBlockPos(), b.readByte(), b.readLong(), b.readUtf(32));
         }
 
         static void handle(Action m, Supplier<NetworkEvent.Context> ctx) {
@@ -59,12 +59,7 @@ public class Network {
                 if (p == null || !p.isAlive()
                         || p.distanceToSqr(m.pos.getX() + 0.5, m.pos.getY() + 0.5, m.pos.getZ() + 0.5) > 64
                         || !p.level.getBlockState(m.pos).is(PixelBank.ATM.get())) return;
-                String message;
-                if (m.type == DEPOSIT) message = BankService.depositAll(p);
-                else if (m.type == WITHDRAW) message = BankService.withdraw(p, m.amount);
-                else if (m.type == TRANSFER) message = BankService.transfer(p, m.target, m.amount);
-                else return;
-                sendState(p, m.pos, message);
+                BankService.handle(p, m);
             });
             ctx.get().setPacketHandled(true);
         }
@@ -72,32 +67,46 @@ public class Network {
 
     public static class State {
         public final BlockPos pos;
+        public final int stage;
+        public final String holder, iban;
         public final long balance;
         public final List<String> history;
         public final String message;
+        public final boolean open;
 
-        public State(BlockPos pos, long balance, List<String> history, String message) {
+        public State(BlockPos pos, int stage, String holder, String iban, long balance,
+                     List<String> history, String message, boolean open) {
             this.pos = pos;
+            this.stage = stage;
+            this.holder = holder;
+            this.iban = iban;
             this.balance = balance;
             this.history = history;
             this.message = message;
+            this.open = open;
         }
 
         static void encode(State m, PacketBuffer b) {
             b.writeBlockPos(m.pos);
+            b.writeByte(m.stage);
+            b.writeUtf(m.holder, 40);
+            b.writeUtf(m.iban, 32);
             b.writeLong(m.balance);
             b.writeVarInt(m.history.size());
             for (String line : m.history) b.writeUtf(line, 128);
             b.writeUtf(m.message, 128);
+            b.writeBoolean(m.open);
         }
 
         static State decode(PacketBuffer b) {
             BlockPos pos = b.readBlockPos();
+            int stage = b.readByte();
+            String holder = b.readUtf(40), iban = b.readUtf(32);
             long balance = b.readLong();
             int size = b.readVarInt();
             List<String> history = new ArrayList<>();
             for (int i = 0; i < size; i++) history.add(b.readUtf(128));
-            return new State(pos, balance, history, b.readUtf(128));
+            return new State(pos, stage, holder, iban, balance, history, b.readUtf(128), b.readBoolean());
         }
 
         static void handle(State m, Supplier<NetworkEvent.Context> ctx) {
@@ -114,9 +123,7 @@ public class Network {
                 Optional.of(NetworkDirection.PLAY_TO_CLIENT));
     }
 
-    public static void sendState(ServerPlayerEntity player, BlockPos pos, String message) {
-        Ledger.Account a = BankService.account(player);
-        CHANNEL.send(PacketDistributor.PLAYER.with(() -> player),
-                new State(pos, a.balance, new ArrayList<>(a.history), message));
+    public static void send(ServerPlayerEntity player, State state) {
+        CHANNEL.send(PacketDistributor.PLAYER.with(() -> player), state);
     }
 }
