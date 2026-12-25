@@ -4,161 +4,382 @@ on:
   release:
     types: [published]
 
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing release tag (e.g. v0.3)
+        required: true
+        type: string
+
 permissions:
   contents: read
 
+concurrency:
+  group: pixelbank-release-${{ github.event.release.tag_name || inputs.release_tag }}
+  cancel-in-progress: false
+
+env:
+  RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
+
 jobs:
   discover:
+    name: Discover compatible branches
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+
     outputs:
       matrix: ${{ steps.find-branches.outputs.matrix }}
+      count: ${{ steps.find-branches.outputs.count }}
+
     steps:
-      - name: Find branches matching the release version
+      - name: Find matching branches
         id: find-branches
-        uses: actions/github-script@v7
-        env:
-          RELEASE_TAG: ${{ github.ref_name }}
+        uses: actions/github-script@v8
         with:
           script: |
             const normalizeVersion = (value) => {
-              const match = value.replace(/^v/, "").match(/^(\d+)\.(\d+)(?:\.(\d+))?([+-][0-9A-Za-z.-]+)?$/);
-              return match ? `${match[1]}.${match[2]}.${match[3] || "0"}${match[4] || ""}` : null;
+              const match = value.trim()
+                .replace(/^v/i, "")
+                .match(/^(\d+)\.(\d+)(?:\.(\d+))?([+-][0-9A-Za-z.-]+)?$/);
+
+              return match
+                ? `${match[1]}.${match[2]}.${match[3] || "0"}${match[4] || ""}`
+                : null;
             };
 
-            const releaseVersion = normalizeVersion(process.env.RELEASE_TAG);
+            const sanitize = (value) =>
+              value.replace(/[^A-Za-z0-9._-]+/g, "-");
+
+            const releaseTag = process.env.RELEASE_TAG;
+            const releaseVersion = normalizeVersion(releaseTag);
+
             if (!releaseVersion) {
-              throw new Error(`Tag "${process.env.RELEASE_TAG}" is not a supported version tag.`);
+              throw new Error(`Invalid release tag: ${releaseTag}`);
             }
 
-            const branches = await github.paginate(github.rest.repos.listBranches, {
+            const release = await github.rest.repos.getReleaseByTag({
               owner: context.repo.owner,
               repo: context.repo.repo,
-              per_page: 100
+              tag: releaseTag
             });
+
+            if (release.data.draft) {
+              throw new Error("Release must be published first.");
+            }
+
+            const branches = await github.paginate(
+              github.rest.repos.listBranches,
+              {
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                per_page: 100
+              }
+            );
+
             const include = [];
+            const filenames = new Set();
 
             for (const branch of branches) {
               let response;
+
               try {
                 response = await github.rest.repos.getContent({
                   owner: context.repo.owner,
                   repo: context.repo.repo,
                   path: "build.gradle",
-                  ref: branch.name
+                  ref: branch.commit.sha
                 });
               } catch (error) {
                 if (error.status === 404) continue;
                 throw error;
               }
 
-              if (response.data.type !== "file" || response.data.encoding !== "base64") continue;
-              const buildGradle = Buffer.from(response.data.content.replace(/\s/g, ""), "base64").toString("utf8");
-              const versionMatch = buildGradle.match(/^\s*version\s*=\s*['"]([^'"]+)['"]/m);
-              if (!versionMatch || normalizeVersion(versionMatch[1]) !== releaseVersion) continue;
+              if (
+                response.data.type !== "file" ||
+                response.data.encoding !== "base64"
+              ) continue;
 
-              const archiveMatch = buildGradle.match(/^\s*archivesBaseName\s*=\s*['"]([^'"]+)['"]/m);
-              const baseName = (archiveMatch ? archiveMatch[1] : "pixelbank")
-                .replace(/[^A-Za-z0-9._-]+/g, "-");
-              const branchName = branch.name.replace(/[^A-Za-z0-9._-]+/g, "-");
-              const javaToolchain = buildGradle.match(/JavaLanguageVersion\.of\(\s*(\d+)\s*\)/);
+              const buildGradle = Buffer.from(
+                response.data.content.replace(/\s/g, ""),
+                "base64"
+              ).toString("utf8");
+
+              const versionMatch = buildGradle.match(
+                /^\s*version\s*=\s*['"]([^'"]+)['"]/m
+              );
+
+              if (
+                !versionMatch ||
+                normalizeVersion(versionMatch[1]) !== releaseVersion
+              ) continue;
+
+              const archiveMatch = buildGradle.match(
+                /^\s*archivesBaseName\s*=\s*['"]([^'"]+)['"]/m
+              );
+
+              const baseName = sanitize(
+                archiveMatch ? archiveMatch[1] : "pixelbank"
+              );
+
+              const branchName = sanitize(branch.name);
+
+              const javaToolchain = buildGradle.match(
+                /JavaLanguageVersion\.of\(\s*(\d+)\s*\)/
+              );
+
               const minecraftVersion = buildGradle.match(
                 /mappings\s+channel:\s*['"][^'"]+['"]\s*,\s*version:\s*['"](\d+)\.(\d+)(?:\.(\d+))?['"]/
               );
 
               let javaVersion;
+
               if (javaToolchain) {
                 javaVersion = Number(javaToolchain[1]);
               } else if (minecraftVersion) {
                 const major = Number(minecraftVersion[1]);
                 const minor = Number(minecraftVersion[2]);
                 const patch = Number(minecraftVersion[3] || 0);
-                javaVersion = major !== 1 ? 21
-                  : minor < 17 ? 8
-                  : minor === 17 ? 16
-                  : minor > 20 || (minor === 20 && patch >= 5) ? 21
-                  : 17;
+
+                javaVersion =
+                  major !== 1 ? 21 :
+                  minor < 17 ? 8 :
+                  minor === 17 ? 16 :
+                  minor > 20 || (minor === 20 && patch >= 5)
+                    ? 21 : 17;
               } else {
-                throw new Error(`Could not determine the Java version for branch "${branch.name}".`);
+                throw new Error(
+                  `Could not determine Java version for ${branch.name}`
+                );
               }
+
+              const jarName =
+                `${baseName}-${branchName}-${releaseVersion}.jar`;
+
+              if (filenames.has(jarName)) {
+                throw new Error(`Duplicate filename: ${jarName}`);
+              }
+
+              filenames.add(jarName);
 
               include.push({
                 branch: branch.name,
+                sha: branch.commit.sha,
                 artifact: `jar-${include.length + 1}`,
-                jar: `${baseName}-${branchName}-${releaseVersion}.jar`,
+                jar: jarName,
                 java: javaVersion
               });
+
+              core.info(
+                `Matched ${branch.name} | Java ${javaVersion} | ${branch.commit.sha}`
+              );
             }
 
             if (include.length === 0) {
-              throw new Error(`No branch has build.gradle version ${releaseVersion}.`);
+              throw new Error(
+                `No branches match release ${releaseVersion}`
+              );
             }
 
-            core.info(`Matching branches: ${include.map((item) => item.branch).join(", ")}`);
+            if (include.length > 256) {
+              throw new Error("Too many matching branches.");
+            }
+
             core.setOutput("matrix", JSON.stringify({ include }));
+            core.setOutput("count", String(include.length));
+
+            await core.summary
+              .addHeading("Discovered PixelBank branches")
+              .addTable([
+                ["Branch", "Java", "Commit", "Release JAR"],
+                ...include.map(item => [
+                  item.branch,
+                  String(item.java),
+                  item.sha.substring(0, 7),
+                  item.jar
+                ])
+              ])
+              .write();
 
   build:
+    name: Build ${{ matrix.branch }} (Java ${{ matrix.java }})
     needs: discover
     runs-on: ubuntu-latest
+    timeout-minutes: 40
+
     strategy:
       fail-fast: false
+      max-parallel: 4
       matrix: ${{ fromJSON(needs.discover.outputs.matrix) }}
+
     steps:
-      - name: Check out matching branch
-        uses: actions/checkout@v4
+      - name: Checkout exact commit
+        uses: actions/checkout@v6
         with:
-          ref: ${{ matrix.branch }}
+          ref: ${{ matrix.sha }}
+          persist-credentials: false
 
       - name: Set up Java
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: ${{ matrix.java }}
+          cache: gradle
 
-      - name: Build mod
+      - name: Display environment
         run: |
+          java -version
           chmod +x gradlew
-          ./gradlew --no-daemon build
+          ./gradlew --version
 
-      - name: Prepare release JAR
+      - name: Build and test mod
+        run: |
+          ./gradlew --no-daemon clean build --stacktrace
+
+      - name: Prepare and validate release JAR
+        shell: bash
         env:
           RELEASE_JAR: ${{ matrix.jar }}
         run: |
           set -euo pipefail
+
           mkdir -p release-assets
-          mapfile -t jars < <(find build/libs -maxdepth 1 -type f -name '*.jar' ! -name '*-sources.jar' -print)
+
+          mapfile -t jars < <(
+            find build/libs -maxdepth 1 -type f \
+              -name '*.jar' \
+              ! -name '*-sources.jar' \
+              ! -name '*-javadoc.jar' \
+              ! -name '*-dev.jar' \
+              ! -name '*-deobf.jar' \
+              -print
+          )
+
           if [[ ${#jars[@]} -ne 1 ]]; then
-            echo "Expected one mod JAR in build/libs, found ${#jars[@]}." >&2
+            echo "::error::Expected exactly one release JAR, found ${#jars[@]}"
+            ls -lah build/libs
             exit 1
           fi
+
+          unzip -tq "${jars[0]}"
+
+          if ! unzip -p "${jars[0]}" META-INF/mods.toml > /dev/null; then
+            echo "::error::Forge mod metadata is missing."
+            exit 1
+          fi
+
           cp "${jars[0]}" "release-assets/${RELEASE_JAR}"
 
-      - name: Upload JAR
-        uses: actions/upload-artifact@v4
+          echo "Prepared ${RELEASE_JAR}"
+          ls -lh release-assets
+
+      - name: Upload release artifact
+        uses: actions/upload-artifact@v5
         with:
           name: pixelbank-${{ matrix.artifact }}
           path: release-assets/*.jar
           if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: test-reports-${{ matrix.artifact }}
+          path: |
+            build/reports/tests/
+            build/test-results/
+          if-no-files-found: ignore
+          retention-days: 7
 
   release:
+    name: Publish verified release assets
     needs: [discover, build]
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+
     permissions:
       contents: write
+
     steps:
       - name: Download built JARs
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v5
         with:
           pattern: pixelbank-jar-*
           path: release-assets
-          merge-multiple: true
+          merge-multiple: false
 
-      - name: Upload JARs to GitHub Release
+      - name: Validate and prepare assets
+        shell: bash
+        env:
+          EXPECTED_COUNT: ${{ needs.discover.outputs.count }}
+        run: |
+          set -euo pipefail
+
+          mkdir -p publish
+
+          mapfile -d '' jars < <(
+            find release-assets -type f -name '*.jar' -print0
+          )
+
+          if [[ ${#jars[@]} -ne "$EXPECTED_COUNT" ]]; then
+            echo "::error::Expected $EXPECTED_COUNT JARs, found ${#jars[@]}"
+            exit 1
+          fi
+
+          for jar in "${jars[@]}"; do
+            filename="$(basename "$jar")"
+
+            if [[ -e "publish/$filename" ]]; then
+              echo "::error::Duplicate JAR: $filename"
+              exit 1
+            fi
+
+            unzip -tq "$jar"
+            cp "$jar" "publish/$filename"
+          done
+
+          cd publish
+          sha256sum *.jar > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+
+      - name: Verify target release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          mapfile -t jars < <(find release-assets -type f -name '*.jar' -print | sort)
-          if [[ ${#jars[@]} -eq 0 ]]; then
-            echo "No JARs were downloaded." >&2
-            exit 1
-          fi
-          gh release upload "$GITHUB_REF_NAME" "${jars[@]}" --clobber
+          gh release view "$RELEASE_TAG" \
+            --repo "$GITHUB_REPOSITORY"
+
+      - name: Upload assets to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          gh release upload "$RELEASE_TAG" \
+            publish/*.jar \
+            publish/SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" \
+            --clobber
+
+      - name: Generate release summary
+        shell: bash
+        run: |
+          {
+            echo "## PixelBank release completed"
+            echo ""
+            echo "**Version:** $RELEASE_TAG"
+            echo ""
+            echo "**Status:** Successfully published"
+            echo ""
+            echo "### Release assets"
+            echo '```'
+            ls -lh publish
+            echo '```'
+            echo ""
+            echo "### SHA-256 checksums"
+            echo '```'
+            cat publish/SHA256SUMS.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
